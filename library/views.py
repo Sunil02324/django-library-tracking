@@ -5,13 +5,15 @@ from .serializers import AuthorSerializer, BookSerializer, MemberSerializer, Loa
 from rest_framework.decorators import action
 from django.utils import timezone
 from .tasks import send_loan_notification
+from datetime import timedelta
+from django.db.models import Count, Q
 
 class AuthorViewSet(viewsets.ModelViewSet):
     queryset = Author.objects.all()
     serializer_class = AuthorSerializer
 
 class BookViewSet(viewsets.ModelViewSet):
-    queryset = Book.objects.all()
+    queryset = Book.objects.all().prefetch_related('author')
     serializer_class = BookSerializer
 
     @action(detail=True, methods=['post'])
@@ -49,6 +51,32 @@ class MemberViewSet(viewsets.ModelViewSet):
     queryset = Member.objects.all()
     serializer_class = MemberSerializer
 
+    @action(detail=False, methods=['get'])
+    def top_active(self, request):
+        members = Member.objects.all().annotate(active_loans=Count("loans", filter=Q(loans__is_returned=False) )).order_by('-active_loans')[:5]
+        mems_list = []
+        for member in members:
+            mems_list.append({'id': member.id, "username": member.user.username, "email": member.user.email, "active_loans": member.active_loans})
+        return Response(mems_list)
+
+
 class LoanViewSet(viewsets.ModelViewSet):
     queryset = Loan.objects.all()
     serializer_class = LoanSerializer
+
+    @action(detail=True, methods=['post'])
+    def extend_due_date(self, request, pk=None):
+        loan = self.get_object()
+        if loan.due_date < timezone.now().date():
+            return Response({'error': 'Loan already overdue. Cannot extend it.'}, status=status.HTTP_400_BAD_REQUEST)
+        extend_days = request.data.get('additional_days')
+        try:
+            extend_days = int(extend_days)
+        except:
+            pass
+        if extend_days < 1:
+            return Response({'error': 'additional_days should be positive integer'}, status=status.HTTP_400_BAD_REQUEST)
+        loan.due_date = loan.due_date + timedelta(days=extend_days)
+        loan.save()
+        return Response({'data': LoanSerializer(loan).data}, status=status.HTTP_200_OK)
+
